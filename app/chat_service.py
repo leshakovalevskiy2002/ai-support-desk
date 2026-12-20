@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from threading import Lock
 from time import perf_counter
 
+from app.chat_history import ChatHistoryError, SlidingWindowHistory
 from app.llm.client import LLMClient
 from app.llm.errors import LLMClientError
 from app.llm.types import LLMMessage
@@ -20,6 +21,9 @@ class ChatReply:
     text: str
     session_id: str
     history_messages: int
+    context_history_messages: int
+    removed_history_messages: int
+    estimated_prompt_tokens: int
     model: str
     prompt_id: str
     prompt_version: str
@@ -37,8 +41,11 @@ class ChatSession:
 
 
 class ChatService:
-    def __init__(self, llm_client: LLMClient) -> None:
+    def __init__(
+        self, llm_client: LLMClient, history_policy: SlidingWindowHistory
+    ) -> None:
         self._llm_client = llm_client
+        self._history_policy = history_policy
         self._sessions: dict[str, ChatSession] = {}
         self._sessions_lock = Lock()
 
@@ -53,11 +60,22 @@ class ChatService:
 
         with session.lock:
             user_message = self._build_user_message(text)
-            messages = self._build_messages(session.messages, user_message)
+            developer_message = self._build_developer_message()
+
+            try:
+                prepared = self._history_policy.prepare(
+                    developer_message=developer_message,
+                    history=session.messages,
+                    user_message=user_message,
+                )
+            except ChatHistoryError as error:
+                raise ChatServiceError(
+                    f"Failed to prepare the history: {error}"
+                ) from error
 
             started_at = perf_counter()
             try:
-                llm_result = self._llm_client.generate(messages)
+                llm_result = self._llm_client.generate(prepared.messages)
             except LLMClientError as error:
                 raise ChatServiceError(
                     f"Failed to get model response: {error}"
@@ -89,6 +107,9 @@ class ChatService:
             text=reply_text,
             session_id=session_key,
             history_messages=history_messages,
+            context_history_messages=prepared.context_history_messages,
+            removed_history_messages=prepared.removed_history_messages,
+            estimated_prompt_tokens=prepared.estimated_tokens,
             model=llm_result.model,
             prompt_id=SUPPORT_CHAT_PROMPT.prompt_id,
             prompt_version=SUPPORT_CHAT_PROMPT.version,
@@ -112,22 +133,16 @@ class ChatService:
             session.messages.clear()
 
     @staticmethod
-    def _build_messages(
-        history_messages: list[LLMMessage], user_message: LLMMessage
-    ) -> list[LLMMessage]:
-        return [
-            LLMMessage(role="developer", content=CHAT_INSTRUCTION),
-            *history_messages,
-            user_message,
-        ]
-
-    @staticmethod
     def _build_user_message(text: str) -> LLMMessage:
         safe_text = html.escape(text)
         return LLMMessage(
             role="user",
             content=f"<customer_message>\n{safe_text}\n</customer_message>",
         )
+
+    @staticmethod
+    def _build_developer_message() -> LLMMessage:
+        return LLMMessage(role="developer", content=CHAT_INSTRUCTION)
 
     @staticmethod
     def _validate_reply(reply: str | None) -> str:

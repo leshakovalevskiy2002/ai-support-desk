@@ -1,9 +1,9 @@
 from pydantic import ValidationError
 
+from app.chat_service import ChatService
 from app.config import Settings
 from app.console import run_console
 from app.llm.client import LLMClient
-from app.support_service import SupportService
 
 
 def main() -> None:
@@ -18,10 +18,10 @@ def main() -> None:
         return
 
     llm_client = LLMClient(settings)
-    support_service = SupportService(llm_client)
+    chat_service = ChatService(llm_client)
 
     try:
-        run_console(support_service, settings.app_env, settings.model)
+        run_console(chat_service, settings.app_env, settings.model)
     finally:
         llm_client.close()
 

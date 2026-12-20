@@ -1,7 +1,9 @@
-from app.support_service import SupportService, SupportServiceError, SupportSummary
+from uuid import uuid4
+
+from app.chat_service import ChatReply, ChatService, ChatServiceError
 
 
-def print_usage(result: SupportSummary) -> None:
+def print_usage(result: ChatReply) -> None:
     if result.total_tokens is None:
         print("LLM provider did not return token usage statistics.")
         return
@@ -11,24 +13,37 @@ def print_usage(result: SupportSummary) -> None:
     print(f"Total tokens: {result.total_tokens}")
 
 
-def run_console(service: SupportService, app_env: str, configured_model: str) -> None:
+def run_console(service: ChatService, app_env: str, configured_model: str) -> None:
     print(f"Environment: {app_env}")
     print(f"Configured model: {configured_model}")
 
-    user_text = input("Input text message: ")
+    session_id = uuid4().hex
+    print(f"Session ID: {session_id}")
+    print("Commands: /new - new chat, /exit - exit chat")
 
-    try:
-        support_summary = service.summarize(user_text)
-    except SupportServiceError as error:
-        print(f"Failed to generate summary: {error}")
-        return
+    while True:
+        user_text = input("Enter your message: ")
+        command = user_text.strip()
 
-    print("\nSummary:")
-    print(support_summary.text)
+        if command == "/exit":
+            return
 
-    print("\nResponse metrics:")
-    print(f"Prompt: {support_summary.prompt_id}@{support_summary.prompt_version}")
-    print(f"Response model: {support_summary.model}")
-    print(f"Response time: {support_summary.elapsed_seconds:.2f} s")
-    print_usage(support_summary)
-    print(f"Response ID: {support_summary.response_id}")
+        if command == "/new":
+            service.reset_session(session_id)
+            session_id = uuid4().hex
+            print(f"New session ID: {session_id}")
+            continue
+
+        try:
+            result = service.reply(session_id, user_text)
+        except ChatServiceError as error:
+            print(f"Failed to reply: {error}")
+            continue
+
+        print(f"Assistant: {result.text}")
+        print(f"Response session ID: {result.session_id}")
+        print(f"Total messages: {result.history_messages}")
+        print(f"Prompt: {result.prompt_id}@{result.prompt_version}")
+        print(f"Response time: {result.elapsed_seconds:.2f} s")
+        print_usage(result)
+        print(f"Response ID: {result.response_id}")

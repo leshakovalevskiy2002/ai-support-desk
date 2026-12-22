@@ -90,7 +90,7 @@ class ChatService:
 
             if llm_result.finish_reason != "stop":
                 raise ChatServiceError(
-                    "Model didn't return a complete summary. "
+                    "Model didn't return a complete response. "
                     f"Finish reason: {llm_result.finish_reason}."
                 )
 

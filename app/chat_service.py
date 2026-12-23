@@ -1,4 +1,5 @@
 import html
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from threading import Lock
 from time import perf_counter
@@ -10,7 +11,7 @@ from app.conversation_summary_service import (
 )
 from app.llm.client import LLMClient
 from app.llm.errors import LLMClientError
-from app.llm.types import LLMMessage
+from app.llm.types import LLMMessage, LLMStreamCompleted, LLMTextDelta
 from app.prompts.support_chat import SUPPORT_CHAT_PROMPT
 
 CHAT_INSTRUCTION = SUPPORT_CHAT_PROMPT.render()
@@ -40,6 +41,19 @@ class ChatReply:
     response_id: str
 
 
+@dataclass(frozen=True)
+class ChatTextDelta:
+    text: str
+
+
+@dataclass(frozen=True)
+class ChatStreamCompleted:
+    result: ChatReply
+
+
+ChatStreamEvent = ChatTextDelta | ChatStreamCompleted
+
+
 @dataclass
 class ChatSession:
     messages: list[LLMMessage] = field(default_factory=list)
@@ -61,6 +75,19 @@ class ChatService:
         self._sessions_lock = Lock()
 
     def reply(self, session_id: str, user_text: str) -> ChatReply:
+        result: ChatReply | None = None
+
+        for event in self.stream_reply(session_id=session_id, user_text=user_text):
+            if isinstance(event, ChatStreamCompleted):
+                result = event.result
+
+        if result is None:
+            raise ChatServiceError("The stream ended without a final result.")
+        return result
+
+    def stream_reply(
+        self, session_id: str, user_text: str
+    ) -> Generator[ChatStreamEvent, None, None]:
         session_key = self._normalize_session_id(session_id)
 
         text = user_text.strip()
@@ -116,8 +143,17 @@ class ChatService:
                         f"The new summary doesn't fit within the budget: {error}"
                     ) from error
 
+            result: LLMStreamCompleted | None = None
+            raw_reply_text = ""
+
             try:
-                llm_result = self._llm_client.generate(prepared.messages)
+                stream_result = self._llm_client.stream(prepared.messages)
+                for event in stream_result:
+                    if isinstance(event, LLMTextDelta):
+                        raw_reply_text += event.text
+                        yield ChatTextDelta(text=event.text)
+                    elif isinstance(event, LLMStreamCompleted):
+                        result = event
             except LLMClientError as error:
                 raise ChatServiceError(
                     f"Failed to get model response: {error}"
@@ -125,18 +161,21 @@ class ChatService:
 
             elapsed_seconds = perf_counter() - started_at
 
-            if llm_result.finish_reason == "length":
+            if result is None:
+                raise ChatServiceError("The stream ended without metadata.")
+
+            if result.finish_reason == "length":
                 raise ChatServiceError(
                     "Model response was truncated due to length limit."
                 )
 
-            if llm_result.finish_reason != "stop":
+            if result.finish_reason != "stop":
                 raise ChatServiceError(
                     "Model didn't return a complete response. "
-                    f"Finish reason: {llm_result.finish_reason}."
+                    f"Finish reason: {result.finish_reason}."
                 )
 
-            reply_text = self._validate_reply(llm_result.text)
+            reply_text = self._validate_reply(raw_reply_text)
 
             assistant_message = LLMMessage(
                 role="assistant",
@@ -151,23 +190,25 @@ class ChatService:
 
             history_messages = len(session.messages)
 
-        return ChatReply(
-            text=reply_text,
-            session_id=session_key,
-            history_messages=history_messages,
-            context_history_messages=prepared.context_history_messages,
-            removed_history_messages=prepared.removed_history_messages,
-            estimated_prompt_tokens=prepared.estimated_tokens,
-            summary_updated=summary_updated,
-            has_summary=session.summary is not None,
-            model=llm_result.model,
-            prompt_id=SUPPORT_CHAT_PROMPT.prompt_id,
-            prompt_version=SUPPORT_CHAT_PROMPT.version,
-            elapsed_seconds=elapsed_seconds,
-            prompt_tokens=llm_result.prompt_tokens,
-            completion_tokens=llm_result.completion_tokens,
-            total_tokens=llm_result.total_tokens,
-            response_id=llm_result.response_id,
+        yield ChatStreamCompleted(
+            result=ChatReply(
+                text=reply_text,
+                session_id=session_id,
+                history_messages=history_messages,
+                context_history_messages=prepared.context_history_messages,
+                removed_history_messages=prepared.removed_history_messages,
+                estimated_prompt_tokens=prepared.estimated_tokens,
+                summary_updated=summary_updated,
+                has_summary=session.summary is not None,
+                model=result.model,
+                prompt_id=SUPPORT_CHAT_PROMPT.prompt_id,
+                prompt_version=SUPPORT_CHAT_PROMPT.version,
+                elapsed_seconds=elapsed_seconds,
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+                total_tokens=result.total_tokens,
+                response_id=result.response_id,
+            )
         )
 
     def reset_session(self, session_id: str) -> None:

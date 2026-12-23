@@ -4,7 +4,7 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class LLMMessage:
-    role: Literal["user", "developer"]
+    role: Literal["user", "developer", "assistant"]
     content: str
 
 

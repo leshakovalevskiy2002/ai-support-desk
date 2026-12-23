@@ -1,6 +1,7 @@
 import openai
 from openai import OpenAI
 from openai.types.chat import (
+    ChatCompletionAssistantMessageParam,
     ChatCompletionDeveloperMessageParam,
     ChatCompletionMessageParam,
     ChatCompletionUserMessageParam,
@@ -20,15 +21,14 @@ from app.llm.types import LLMMessage, LLMResult
 
 
 def _to_openai_message(message: LLMMessage) -> ChatCompletionMessageParam:
-    if message.role == "developer":
-        return ChatCompletionDeveloperMessageParam(
-            role="developer",
-            content=message.content,
-        )
-    return ChatCompletionUserMessageParam(
-        role="user",
-        content=message.content,
-    )
+    chat_completions_by_roles = {
+        "developer": ChatCompletionDeveloperMessageParam,
+        "assistant": ChatCompletionAssistantMessageParam,
+        "user": ChatCompletionUserMessageParam,
+    }
+
+    cls = chat_completions_by_roles.get(message.role, ChatCompletionUserMessageParam)
+    return cls(role=message.role, content=message.content)
 
 
 class LLMClient:

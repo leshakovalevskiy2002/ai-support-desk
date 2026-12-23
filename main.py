@@ -1,9 +1,11 @@
 from pydantic import ValidationError
 
+from app.chat_history import SlidingWindowHistory, TokenCounter
+from app.chat_service import ChatService
 from app.config import Settings
 from app.console import run_console
+from app.conversation_summary_service import ConversationSummaryService
 from app.llm.client import LLMClient
-from app.support_service import SupportService
 
 
 def main() -> None:
@@ -18,10 +20,20 @@ def main() -> None:
         return
 
     llm_client = LLMClient(settings)
-    support_service = SupportService(llm_client)
+    token_counter = TokenCounter()
+    history_policy = SlidingWindowHistory(
+        token_counter=token_counter,
+        input_token_budget=settings.chat_input_tokens,
+    )
+    conversation_summary_service = ConversationSummaryService(llm_client)
+    chat_service = ChatService(
+        llm_client=llm_client,
+        history_policy=history_policy,
+        summary_service=conversation_summary_service,
+    )
 
     try:
-        run_console(support_service, settings.app_env, settings.model)
+        run_console(chat_service, settings.app_env, settings.model)
     finally:
         llm_client.close()
 

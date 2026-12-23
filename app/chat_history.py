@@ -51,14 +51,16 @@ class SlidingWindowHistory:
         developer_message: LLMMessage,
         history: list[LLMMessage],
         user_message: LLMMessage,
+        context_messages: list[LLMMessage] | None = None,
     ) -> PreparedHistory:
         turns = self._split_into_turns(history)
-        required_messages = [developer_message, user_message]
+        fixed_context = context_messages or []
+        required_messages = [developer_message, *fixed_context, user_message]
         required_tokens = self._token_counter.count_messages(required_messages)
 
         if required_tokens > self._input_token_budget:
             raise ChatHistoryError(
-                "The developer instruction and the new message "
+                "The developer instruction, summary and the new message "
                 "do not fit within the input budget."
             )
 
@@ -78,7 +80,7 @@ class SlidingWindowHistory:
         for turn in reversed(added_turns):
             selected_history.extend(turn)
 
-        messages = [developer_message, *selected_history, user_message]
+        messages = [developer_message, *fixed_context, *selected_history, user_message]
         estimated_tokens = self._token_counter.count_messages(messages)
 
         return PreparedHistory(

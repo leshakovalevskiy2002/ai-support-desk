@@ -4,6 +4,10 @@ from threading import Lock
 from time import perf_counter
 
 from app.chat_history import ChatHistoryError, SlidingWindowHistory
+from app.conversation_summary_service import (
+    ConversationSummaryError,
+    ConversationSummaryService,
+)
 from app.llm.client import LLMClient
 from app.llm.errors import LLMClientError
 from app.llm.types import LLMMessage
@@ -24,6 +28,8 @@ class ChatReply:
     context_history_messages: int
     removed_history_messages: int
     estimated_prompt_tokens: int
+    summary_updated: bool
+    has_summary: bool
     model: str
     prompt_id: str
     prompt_version: str
@@ -37,15 +43,20 @@ class ChatReply:
 @dataclass
 class ChatSession:
     messages: list[LLMMessage] = field(default_factory=list)
+    summary: str | None = None
     lock: Lock = field(default_factory=Lock)
 
 
 class ChatService:
     def __init__(
-        self, llm_client: LLMClient, history_policy: SlidingWindowHistory
+        self,
+        llm_client: LLMClient,
+        history_policy: SlidingWindowHistory,
+        summary_service: ConversationSummaryService,
     ) -> None:
         self._llm_client = llm_client
         self._history_policy = history_policy
+        self._summary_service = summary_service
         self._sessions: dict[str, ChatSession] = {}
         self._sessions_lock = Lock()
 
@@ -61,12 +72,15 @@ class ChatService:
         with session.lock:
             user_message = self._build_user_message(text)
             developer_message = self._build_developer_message()
+            summary_message = self._build_summary_message(session.summary)
+            context_messages = [summary_message] if summary_message is not None else []
 
             try:
                 prepared = self._history_policy.prepare(
                     developer_message=developer_message,
                     history=session.messages,
                     user_message=user_message,
+                    context_messages=context_messages,
                 )
             except ChatHistoryError as error:
                 raise ChatServiceError(
@@ -74,6 +88,34 @@ class ChatService:
                 ) from error
 
             started_at = perf_counter()
+            summary_updated = False
+
+            if prepared.removed_history_messages > 0:
+                try:
+                    new_summary = self._summary_service.summarize(
+                        previous_summary=session.summary,
+                        messages=session.messages,
+                    )
+                except ConversationSummaryError as error:
+                    raise ChatServiceError(f"Failed to summarize: {error}") from error
+
+                summary_updated = True
+                summary_message = self._build_summary_message(new_summary)
+                if summary_message is None:
+                    raise ChatServiceError("Failed to prepare a new summary.")
+
+                try:
+                    prepared = self._history_policy.prepare(
+                        developer_message=developer_message,
+                        history=[],
+                        user_message=user_message,
+                        context_messages=[summary_message],
+                    )
+                except ChatHistoryError as error:
+                    raise ChatServiceError(
+                        f"The new summary doesn't fit within the budget: {error}"
+                    ) from error
+
             try:
                 llm_result = self._llm_client.generate(prepared.messages)
             except LLMClientError as error:
@@ -100,7 +142,13 @@ class ChatService:
                 role="assistant",
                 content=reply_text,
             )
-            session.messages.extend([user_message, assistant_message])
+
+            if summary_updated:
+                session.summary = new_summary
+                session.messages = [user_message, assistant_message]
+            else:
+                session.messages.extend([user_message, assistant_message])
+
             history_messages = len(session.messages)
 
         return ChatReply(
@@ -110,6 +158,8 @@ class ChatService:
             context_history_messages=prepared.context_history_messages,
             removed_history_messages=prepared.removed_history_messages,
             estimated_prompt_tokens=prepared.estimated_tokens,
+            summary_updated=summary_updated,
+            has_summary=session.summary is not None,
             model=llm_result.model,
             prompt_id=SUPPORT_CHAT_PROMPT.prompt_id,
             prompt_version=SUPPORT_CHAT_PROMPT.version,
@@ -131,6 +181,7 @@ class ChatService:
 
         with session.lock:
             session.messages.clear()
+            session.summary = None
 
     @staticmethod
     def _build_user_message(text: str) -> LLMMessage:
@@ -169,3 +220,13 @@ class ChatService:
                 session = ChatSession()
                 self._sessions[session_key] = session
             return session
+
+    @staticmethod
+    def _build_summary_message(summary: str | None) -> LLMMessage | None:
+        if summary is None:
+            return None
+
+        return LLMMessage(
+            role="user",
+            content=f"<conversation_summary>\n{summary}</conversation_summary>",
+        )

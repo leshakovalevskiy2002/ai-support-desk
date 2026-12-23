@@ -46,6 +46,8 @@ def run_console(service: ChatService, app_env: str, configured_model: str) -> No
         print(f"Count of history messages: {result.context_history_messages}")
         print(f"Count of removed history messages: {result.removed_history_messages}")
         print(f"Approximate amount of input tokens: {result.estimated_prompt_tokens}")
+        print(f"Summary saved: {'yes' if result.has_summary else 'no'}")
+        print(f"Summary updated this turn: {'yes' if result.summary_updated else 'no'}")
         print(f"Prompt: {result.prompt_id}@{result.prompt_version}")
         print(f"Response time: {result.elapsed_seconds:.2f} s")
         print_usage(result)
